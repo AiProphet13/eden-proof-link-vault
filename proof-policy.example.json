@@ -1,0 +1,33 @@
+{
+  "note": "Example only. Copy it, replace every placeholder, and keep the real file where only you can write it. Default deny: a capability with no rule here is never authorized. A rule with proof_required false authorizes WITHOUT any proof.",
+  "verifier_profiles": {
+    "my-verifier-profile": {
+      "what": "Free text, ignored by the code.",
+      "chamber": "/path/to/verifier-chamber",
+      "python": "python3",
+      "verifier": "tools/verify_receipt.py",
+      "verifier_sha256": "<sha256 of verifier>",
+      "release_manifest": "release/manifest.json",
+      "release_sha256": "<sha256 of release manifest>",
+      "receipt_schema": "<receipt schema string that your receipts carry>",
+      "toolchain": {
+        "lean_exe_sha256": "<sha256 of the Lean executable, as your receipts record it>"
+      },
+      "allowed_axioms": ["propext", "Quot.sound", "Classical.choice"],
+      "require_second_kernel": false,
+      "timeout_ms": 900000
+    }
+  },
+  "capabilities": {
+    "example.clamp.v1": {
+      "proof_required": true,
+      "verifier_profile": "my-verifier-profile",
+      "contract": {
+        "function": "clamp",
+        "params": ["x", "lo", "hi"],
+        "precondition": "lo <= hi",
+        "spec": "min(max(x, lo), hi)"
+      }
+    }
+  }
+}

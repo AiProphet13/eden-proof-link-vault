@@ -1,0 +1,13 @@
+{
+  "name": "proof-link-and-vault",
+  "version": "0.1.0",
+  "description": "Fail-closed Lean proof-receipt check (proof-link.mjs) and an atomic content-addressed store (vault-store.mjs). No dependencies.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
