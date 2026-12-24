@@ -1,5 +1,5 @@
 {
-  "note": "Example only. Copy it, replace every placeholder, and keep the real file where only you can write it. Default deny: a capability with no rule here is never authorized. A rule with proof_required false authorizes WITHOUT any proof.",
+  "note": "Example only. Copy it, replace every placeholder, and keep the real file where only you can write it. Default deny: a capability with no rule here is never authorized. A rule with proof_required false authorizes WITHOUT any proof. Every key of a verifier profile is required except timeout_ms and the free-text key what. For receipt_schema, toolchain, allowed_axioms and require_second_kernel, an omitted or wrongly typed value is refused as PROOF_POLICY_INVALID (see the README). allowed_axioms may be an empty list (no axioms allowed); toolchain needs at least one pin.",
   "verifier_profiles": {
     "my-verifier-profile": {
       "what": "Free text, ignored by the code.",

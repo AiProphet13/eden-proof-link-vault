@@ -398,6 +398,118 @@ pytest('shell metacharacters in names do nothing: no shell is involved', () => {
   assert.equal(fs.existsSync(marker + '.py'), false);
 });
 
+// ---- an incomplete or wrongly typed verifier profile is a policy error, found before anything else is done ----
+// Before this check, an omitted receipt_schema matched a receipt with no schema, an omitted or empty toolchain pinned nothing,
+// and an omitted require_second_kernel accepted a single kernel. Each is now PROOF_POLICY_INVALID, and no verifier is started.
+
+const omit = (...keys) => { const p = makeProfile(); for (const k of keys) delete p[k]; return p; };
+const invalid = (profile, detail, o = {}) => refused(world({ profile, ...o }), 'PROOF_POLICY_INVALID', { ran: 0, detail });
+
+pytest('profile.receipt_schema: omitted or not a non-empty string is refused; a receipt with no schema cannot match it', () => {
+  invalid(omit('receipt_schema'), /receipt_schema/);
+  // the old hole: no schema in the profile AND none in the receipt (undefined === undefined) used to pass this check
+  invalid(omit('receipt_schema'), /receipt_schema/, { edit: (r) => { delete r.schema; } });
+  for (const bad of [null, '', 7, true, ['x'], { a: 1 }]) invalid(makeProfile({ receipt_schema: bad }), /receipt_schema/);
+});
+
+pytest('profile.toolchain: omitted, not a plain object, empty, or with a pin that is not a non-empty string is refused', () => {
+  invalid(omit('toolchain'), /toolchain/);
+  // the old hole: with no toolchain in the profile, a receipt that carries any toolchain (or none) was accepted
+  invalid(omit('toolchain'), /toolchain/, { edit: (r) => { delete r.toolchain; } });
+  for (const bad of [null, 'abc', 7, true, [], [TOOLCHAIN.lean_exe_sha256], {}, new Map([['a', 'x']]), new (class T { constructor() { this.a = 'x'; } })(), Object.setPrototypeOf({ a: 'x' }, { b: 1 })]) invalid(makeProfile({ toolchain: bad }), /^toolchain must be/);
+  for (const pin of ['', 7, null, true, ['ab'], { a: 1 }]) {
+    invalid(makeProfile({ toolchain: { ...TOOLCHAIN, other_key: pin } }), /^toolchain\.other_key must be a non-empty string/);
+  }
+  invalid(makeProfile({ toolchain: { lean_exe_sha256: '' } }), /toolchain\.lean_exe_sha256/);
+});
+
+pytest('profile.allowed_axioms: omitted or not an array of strings is refused; an empty array is allowed and means no axioms', () => {
+  invalid(omit('allowed_axioms'), /allowed_axioms/);
+  for (const bad of [null, 'propext', 7, true, { 0: 'propext' }, [1], ['propext', null], [['propext']]]) invalid(makeProfile({ allowed_axioms: bad }), /allowed_axioms/);
+  // [] is a complete profile: a receipt that lists an axiom is refused by the axiom check, one that lists none authorizes
+  refused(world({ profile: makeProfile({ allowed_axioms: [] }) }), 'PROOF_AXIOMS', { ran: 0 });
+  assert.equal(check(world({ profile: makeProfile({ allowed_axioms: [] }), edit: (r) => { r.axioms = []; } })).ok, true);
+});
+
+pytest('profile.require_second_kernel: omitted or not a boolean is refused (it used to default to accepting one kernel)', () => {
+  // the old hole: with the key omitted, a replay that ends in exit 10 (Lean kernel only) was authorized
+  invalid(omit('require_second_kernel'), /require_second_kernel/, { edit: (r) => { r.stub = { exit: 10 }; } });
+  for (const bad of [null, 'true', 'false', 0, 1, [], {}]) invalid(makeProfile({ require_second_kernel: bad }), /require_second_kernel/);
+  // booleans keep their documented meaning
+  assert.equal(check(world({ profile: makeProfile({ require_second_kernel: false }), edit: (r) => { r.stub = { exit: 10 }; } })).proof.kernel, 'lean');
+  refused(world({ profile: makeProfile({ require_second_kernel: true }), edit: (r) => { r.stub = { exit: 10 }; } }), 'PROOF_REPLAY_FAILED', { ran: 1 });
+});
+
+pytest('a profile that is not an object is a policy error, and an omitted key is named even when several are wrong', () => {
+  for (const bad of ['stub', 7, true, ['x']]) {
+    const w = world({ policy: { verifier_profiles: { [PID]: bad }, capabilities: { [CAP]: { proof_required: true, verifier_profile: PID, contract: CONTRACT } } } });
+    refused(w, 'PROOF_POLICY_INVALID', { ran: 0, detail: /verifier profile must be an object/ });
+  }
+  const r = check(world({ profile: omit('receipt_schema', 'toolchain', 'allowed_axioms', 'require_second_kernel') }));
+  assert.equal(r.reason, 'PROOF_POLICY_INVALID');
+  assert.match(r.detail, /receipt_schema/);
+});
+
+pytest('positive control: a complete profile still authorizes, and the verifier runs once', () => {
+  const w = world();
+  const r = check(w);
+  assert.equal(r.ok, true);
+  assert.equal(r.proof.kernel, 'lean+second-kernel');
+  assert.equal(spawns(w).length, 1);
+  // extra keys in the profile stay ignored, and timeout_ms is still optional
+  assert.equal(check(world({ profile: { ...makeProfile(), extra: { anything: [1] } } })).ok, true);
+  assert.equal(check(world({ profile: omit('timeout_ms', 'what') })).ok, true);
+});
+
+pytest('an invalid profile is refused before ANY other use of it: no verifier process starts, even when everything else is also wrong', () => {
+  const marker = path.join(TMP, `RAN-${++chamberCount}.txt`);
+  const markerStub = `import sys\nopen(${JSON.stringify(fwd(marker))}, 'w').close()\nsys.exit(0)\n`;
+  // a verifier that would authorize anything and leaves a marker file; its pins are right, so only the profile check stands in the way
+  const withMarkerStub = (edit) => {
+    const p = makeProfile();
+    fs.writeFileSync(path.join(p.chamber, 'tools', 'verify_receipt.py'), markerStub);
+    p.verifier_sha256 = sha(markerStub);
+    edit?.(p);
+    return p;
+  };
+  // control: with a complete profile this stub IS started, so the marker is a real witness
+  assert.equal(check(world({ profile: withMarkerStub() })).ok, true);
+  assert.equal(fs.existsSync(marker), true, 'control: the marker stub ran');
+  fs.rmSync(marker);
+  const breakers = [(p) => { delete p.receipt_schema; }, (p) => { p.toolchain = {}; }, (p) => { p.allowed_axioms = 'propext'; }, (p) => { delete p.require_second_kernel; }];
+  for (const breakIt of breakers) {
+    const w = world({ profile: withMarkerStub(breakIt) });
+    refused(w, 'PROOF_POLICY_INVALID', { ran: 0 });
+    assert.equal(fs.existsSync(marker), false, 'no verifier process was started');
+    // the profile is checked before the entry and the module are even looked at
+    const w2 = world({ profile: withMarkerStub(breakIt), entry: null, obj: null });
+    assert.equal(check(w2).reason, 'PROOF_POLICY_INVALID');
+    assert.equal(fs.existsSync(marker), false, 'no verifier process was started (bad entry and obj too)');
+  }
+});
+
+pytest('policy errors keep the shape of every other refusal, and rules without a proof requirement never read the profile', () => {
+  const r = check(world({ profile: omit('toolchain') }));
+  assert.deepEqual(Object.keys(r).sort(), ['detail', 'ok', 'reason', 'verdict']);
+  assert.equal(r.verdict, 'REFUSED');
+  // documented behaviour kept: proof_required false authorizes without reading any profile
+  assert.deepEqual(check(world({ profile: omit('toolchain'), rule: { proof_required: false } })), { ok: true });
+  // an invalid profile that no rule selects is not looked at
+  const w = world();
+  w.input.proofPolicy.verifier_profiles.unused = { receipt_schema: 5 };
+  assert.equal(check(w).ok, true);
+});
+
+pytest('obj.dependencies: omitted or null means none; a non-array value is refused instead of being skipped', () => {
+  const file = [{ path: 'clamp.py', text: GOOD, sha256: sha(Buffer.from(GOOD, 'utf8')) }];
+  assert.equal(check(world({ obj: { files: file } })).ok, true);
+  assert.equal(check(world({ obj: { files: file, dependencies: null } })).ok, true);
+  for (const bad of [{ object_hash: 'a'.repeat(64) }, 5, true, 'dep', 0, '']) {
+    refused(world({ obj: { files: file, dependencies: bad } }), 'PROOF_GENE_SHAPE', { detail: /dependencies must be an array/ });
+  }
+  refused(world({ obj: { files: file, dependencies: [{ object_hash: 'a'.repeat(64) }] } }), 'PROOF_DOES_NOT_COVER_DEPENDENCIES');
+});
+
 // ---- no Python needed ----
 
 test('both shipped modules import only node: builtins and ./vault-store.mjs, and never start a shell or run strings as code', () => {
@@ -428,4 +540,7 @@ test('the example policy is valid JSON with the keys proof-link reads, and nothi
   // as shipped, the placeholders must never authorize anything
   const w = world({ policy, capability: cap });
   assert.equal(check(w).ok, false);
+  // the shipped profile is complete (every key proof-link requires is there with the right type), so it is not refused as a
+  // policy error; it stops later, at the pins, because the placeholders are not real hashes
+  assert.notEqual(check(w).reason, 'PROOF_POLICY_INVALID', String(check(w).detail));
 });
